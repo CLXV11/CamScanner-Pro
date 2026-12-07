@@ -286,9 +286,42 @@ is_private_ip() {
     return 1
 }
 
-is_private_cidr() {
+ipv4_to_int() {
+    local ip="is_private_cidr() {
     local cidr="$1" ip="${1%/*}"
     is_private_ip "$ip"
+}" a b c d
+    IFS=. read -r a b c d <<< "$ip"
+    [[ "$a" =~ ^[0-9]+$ && "$b" =~ ^[0-9]+$ && "$c" =~ ^[0-9]+$ && "$d" =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$((10#$a * 16777216 + 10#$b * 65536 + 10#$c * 256 + 10#$d))"
+}
+
+int_to_ipv4() {
+    local n="is_private_cidr() {
+    local cidr="$1" ip="${1%/*}"
+    is_private_ip "$ip"
+}"
+    printf '%d.%d.%d.%d' "$(((n >> 24) & 255))" "$(((n >> 16) & 255))" "$(((n >> 8) & 255))" "$((n & 255))"
+}
+
+is_private_cidr() {
+    local cidr="is_private_cidr() {
+    local cidr="$1" ip="${1%/*}"
+    is_private_ip "$ip"
+}" ip="${1%/*}" prefix="${1#*/}" ip_num mask network broadcast
+    [[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 0 && prefix <= 32 )) || return 1
+    ip_num="$(ipv4_to_int "$ip")" || return 1
+    if (( prefix == 0 )); then mask=0
+    else mask=$(( (0xFFFFFFFF << (32-prefix)) & 0xFFFFFFFF )); fi
+    network=$((ip_num & mask))
+    broadcast=$((network | (0xFFFFFFFF ^ mask)))
+    # Require the entire range to fit inside one permitted non-public block.
+    (( network >= 0x0A000000 && broadcast <= 0x0AFFFFFF )) && return 0
+    (( network >= 0xAC100000 && broadcast <= 0xAC1FFFFF )) && return 0
+    (( network >= 0xC0A80000 && broadcast <= 0xC0A8FFFF )) && return 0
+    (( network >= 0x7F000000 && broadcast <= 0x7FFFFFFF )) && return 0
+    (( network >= 0xA9FE0000 && broadcast <= 0xA9FEFFFF )) && return 0
+    return 1
 }
 
 ###############################################################################
@@ -353,14 +386,11 @@ json_validate() {
 # 7. NETWORK DISCOVERY (interface + subnet detection — never guess wlan0//24)
 ###############################################################################
 detect_interfaces() {
-    # Outputs "name|ipv4|prefix" lines. Uses `ip` (preferred) or `ifconfig`.
-    local out=""
+    # Outputs "name|ipv4|prefix" lines. Preserve the actual interface prefix.
     if [[ "${DEPS_OK[ip]:-0}" -eq 1 ]]; then
-        out="$(ip -o -4 addr show 2>/dev/null | awk '{n=$2; sub(/\/.*$/,"",$4); split($4,a,"."); print n"|"$4"|"a[1]"."a[2]"."a[3]}' 2>/dev/null || true)"
-    elif [[ "${DEPS_OK[ifconfig]:-0}" -eq 1 ]]; then
-        out="$(ifconfig 2>/dev/null | awk '/flags=/{iface=$1} /inet /{ip=$2; sub(/addr:/,"",ip); if(ip !~ /^127\./) print iface"|"ip"|"substr(ip,1)}' 2>/dev/null | awk -F'|' '{n=split($2,a,"."); print $1"|"$2"|"a[1]"."a[2]"."a[3]}' || true)"
+        ip -o -4 addr show 2>/dev/null |
+            awk '$3=="inet" {split($4,a,"/"); print $2"|"a[1]"|"a[2]}' || true
     fi
-    printf '%s\n' "$out"
 }
 
 local_ipv4() {
@@ -375,6 +405,8 @@ local_ipv4() {
 }
 
 network_cidr() {
+    # Derive the exact network address from the selected interface's real prefix.
+    local iface="network_cidr() {
     # Best-effort CIDR from detected interface. Prints CIDR or returns 1 with reason.
     local iface="$1" line name ip pfx
     while IFS='|' read -r name ip pfx; do
@@ -388,6 +420,20 @@ network_cidr() {
         elif (( o1 == 192 && o2 == 168 )); then printf '%s.0/24' "$pfx"; return 0
         elif (( o1 == 169 && o2 == 254 )); then printf '169.254.0.0/16'; return 0
         fi
+    done < <(detect_interfaces)
+    return 1
+}" name ip prefix ip_num mask network
+    while IFS='|' read -r name ip prefix; do
+        [[ -z "$name" || -z "$ip" || -z "$prefix" ]] && continue
+        [[ -n "$iface" && "$name" != "$iface" ]] && continue
+        [[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 1 && prefix <= 32 )) || continue
+        [[ "$ip" == 127.* ]] && continue
+        ip_num="$(ipv4_to_int "$ip")" || continue
+        if (( prefix == 0 )); then mask=0
+        else mask=$(( (0xFFFFFFFF << (32-prefix)) & 0xFFFFFFFF )); fi
+        network=$((ip_num & mask))
+        printf '%s/%s' "$(int_to_ipv4 "$network")" "$prefix"
+        return 0
     done < <(detect_interfaces)
     return 1
 }
@@ -580,6 +626,7 @@ fingerprint_device() {
 # Tracks PIDs for guaranteed cleanup. Usage: run_with_timeout SECS CMD [ARGS...]
 ###############################################################################
 run_with_timeout() {
+    local secs="run_with_timeout() {
     local secs="$1"; shift
     if [[ "${DEPS_OK[timeout]:-0}" -eq 1 ]]; then
         timeout --signal=TERM --kill-after=2 "$secs" "$@" 2>/dev/null
@@ -599,6 +646,31 @@ run_with_timeout() {
     wait "$pid" 2>/dev/null || rc=$?
     kill "$wd" 2>/dev/null || true
     wait "$wd" 2>/dev/null || true
+    return "$rc"
+}"; shift
+    if [[ "${DEPS_OK[timeout]:-0}" -eq 1 ]]; then
+        timeout --signal=TERM --kill-after=2 "$secs" "$@"
+        return $?
+    fi
+    "$@" &
+    local pid=$!
+    ORPHAN_PIDS+=("$pid")
+    (
+        sleep "$secs"
+        kill -TERM "$pid" 2>/dev/null || true
+        sleep 1
+        kill -KILL "$pid" 2>/dev/null || true
+    ) &
+    local wd=$! rc=0 p
+    wait "$pid" 2>/dev/null || rc=$?
+    kill "$wd" 2>/dev/null || true
+    wait "$wd" 2>/dev/null || true
+    # Do not retain completed PIDs: PID reuse must never signal unrelated work.
+    local -a remaining=()
+    for p in "${ORPHAN_PIDS[@]:-}"; do
+        [[ "$p" == "$pid" ]] || remaining+=("$p")
+    done
+    ORPHAN_PIDS=("${remaining[@]}")
     return "$rc"
 }
 
@@ -1128,14 +1200,12 @@ note_warning() { WARNINGS_JSON="$(printf '%s' "$WARNINGS_JSON" | jq --arg m "$(r
 
 cleanup() {
     local rc="${1:-0}"
-    # kill any tracked orphan PIDs (ffmpeg/ffprobe watchdog fallbacks)
+    # Only terminate PIDs explicitly tracked by this scanner. A broad pkill
+    # for "rtsp://" could kill unrelated ffmpeg/ffprobe jobs owned by the user.
     local p
     for p in "${ORPHAN_PIDS[@]:-}"; do
         [[ -n "$p" ]] && kill -TERM "$p" 2>/dev/null || true
     done
-    # defensive sweep: only our own ffmpeg/ffprobe children on rtsp inputs
-    pkill -TERM -f "rtsp://" 2>/dev/null || true
-    sleep 0.2 2>/dev/null || true
     [[ -n "$TMPDIR_SCAN" && -d "$TMPDIR_SCAN" ]] && rm -rf "$TMPDIR_SCAN"
     log "INFO" "main" "cleanup complete (rc=$rc)"
     return 0
@@ -1179,6 +1249,12 @@ self_test() {
     valid_ipv4 192.168.1.1 && ! valid_ipv4 999.1.1.1 && ok "IPv4 validator"
     valid_cidr4 192.168.0.0/24 && ! valid_cidr4 192.168.0.0/33 && ok "CIDR validator"
     is_private_ip 10.0.0.5 && is_private_ip 127.0.0.1 && ! is_private_ip 8.8.8.8 && ok "private-scope validator"
+    if is_private_cidr 10.0.0.0/8 && is_private_cidr 192.168.4.0/24 &&
+       ! is_private_cidr 10.0.0.0/7 && ! is_private_cidr 192.168.0.0/15; then
+        ok "CIDR scope validates the complete address range"
+    else
+        err "CIDR scope validator FAILED"; fails=$((fails+1))
+    fi
     # 6 JSON engine round-trip
     local jf="$TMPDIR_SCAN/selftest.json"
     printf '{"esc":"%s","arr":[1,2]}' "$(json_escape $'quote"back\slash\nnewline')" > "$jf"
@@ -1425,6 +1501,8 @@ scan_single() {
 }
 
 enumerate_cidr() {
+    # Enumerate the actual network range, capped to 254 hosts even when nmap exists.
+    local cidr="enumerate_cidr() {
     # Pure-bash IPv4 enumerator (no nmap dependency); nmap used as accelerator if present.
     local cidr="$1" base="${1%/*}" plen="${1#*/}"
     local o1 o2 o3 o4
@@ -1446,6 +1524,43 @@ enumerate_cidr() {
     done
     cat "$cache"
     return 0
+}" base="${1%/*}" plen="${1#*/}"
+    local ip_num mask network broadcast first last count i
+    ip_num="$(ipv4_to_int "$base")" || return 1
+    [[ "$plen" =~ ^[0-9]+$ ]] && (( plen >= 0 && plen <= 32 )) || return 1
+    if (( plen == 0 )); then mask=0
+    else mask=$(( (0xFFFFFFFF << (32-plen)) & 0xFFFFFFFF )); fi
+    network=$((ip_num & mask))
+    broadcast=$((network | (0xFFFFFFFF ^ mask)))
+    if (( plen >= 31 )); then first=$network; last=$broadcast
+    else first=$((network+1)); last=$((broadcast-1)); fi
+    (( last >= first )) || return 0
+    count=$((last-first+1))
+    if (( count > 254 )); then
+        last=$((first+253))
+        note_warning "CIDR /$plen contains $count hosts; limiting discovery to the first 254 addresses."
+    fi
+
+    local cache="$TMPDIR_SCAN/cidr_candidates.txt"
+    : > "$cache"
+    for (( i=first; i<=last; i++ )); do
+        int_to_ipv4 "$i" >> "$cache"
+        printf '\n' >> "$cache"
+    done
+
+    if [[ "${DEPS_OK[nmap]:-0}" -eq 1 ]]; then
+        say "Using nmap host discovery on the bounded candidate list"
+        nmap -sn -T3 --host-timeout 3s -iL "$cache" 2>/dev/null |
+            awk '/Nmap scan report/{print $NF}' | tr -d '()'
+        return 0
+    fi
+
+    local h
+    while IFS= read -r h; do
+        [[ -n "$h" ]] || continue
+        run_with_timeout 2 bash -c "exec 3<>/dev/tcp/${h}/80" 2>/dev/null && printf '%s\n' "$h"
+    done < "$cache"
+    return 0
 }
 
 main() {
@@ -1455,14 +1570,14 @@ main() {
     LOG_FILE="$LOG_DIR/scanner.log"; LOG_FILE_SET=1
     log "INFO" "main" "=== $SCRIPT_NAME v$VERSION start (profile=$PROFILE) ==="
     dep_detect
-    dep_require
     config_load
 
     parse_args "$@"
 
-    if [[ -n "${SHODAN_QUERY:-}" ]]; then banner; shodan_lookup "$SHODAN_QUERY"; exit $?; fi
     if [[ "${DO_DEPS:-0}" -eq 1 ]]; then banner; dep_report; exit "$EX_OK"; fi
     if [[ "${DO_SELFTEST:-0}" -eq 1 ]]; then banner; self_test; exit $?; fi
+    if [[ -n "${SHODAN_QUERY:-}" ]]; then dep_require; banner; shodan_lookup "$SHODAN_QUERY"; exit $?; fi
+    dep_require
 
     # Interactive menu when no scan target specified
     if [[ -z "$TARGET" && -z "$CIDR" ]]; then
