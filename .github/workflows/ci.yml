@@ -2,8 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "repair/**"]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
